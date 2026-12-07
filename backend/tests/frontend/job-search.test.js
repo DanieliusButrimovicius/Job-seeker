@@ -203,7 +203,7 @@ function createCardClone() {
   return card;
 }
 
-function createJobSearchEnvironment(jobData) {
+function createJobSearchEnvironment(jobData, options = {}) {
   const elements = new Map();
   const jobGrid = new FakeElement('section', { id: 'jobGrid' });
   const jobCardTemplate = {
@@ -264,7 +264,7 @@ function createJobSearchEnvironment(jobData) {
     });
   }
 
-  const fetchMock = jest.fn(async (urlValue) => {
+  const defaultFetch = async (urlValue) => {
     const jobs = applyFiltersFromUrl(urlValue);
 
     return {
@@ -279,7 +279,9 @@ function createJobSearchEnvironment(jobData) {
         }
       })
     };
-  });
+  };
+
+  const fetchMock = jest.fn(options.fetchImpl || defaultFetch);
 
   const localStorageState = new Map();
   const localStorage = {
@@ -494,5 +496,182 @@ describe('job-search page integration-style behavior', () => {
     expect(env.jobsStatus.textContent).toBe('Minimum salary cannot be greater than maximum salary.');
     expect(env.jobsStatus.classList.contains('is-error')).toBe(true);
     expect(env.jobGrid.children).toHaveLength(0);
+  });
+});
+
+function jsonResponse(body, ok = true) {
+  return { ok, json: async () => body };
+}
+
+function pageOf(urlValue) {
+  return Number(new URL(urlValue).searchParams.get('page'));
+}
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function flush(env) {
+  for (let i = 0; i < 5; i += 1) {
+    await env.wait(0);
+  }
+}
+
+describe('loadJobs - characterization tests before refactoring', () => {
+  const job = (id, location = 'Vilnius') => ({
+    id,
+    title: 'Job ' + id,
+    company: 'Company ' + id,
+    location,
+    salaryMin: 1000,
+    salaryMax: 2000,
+    jobType: 'full-time'
+  });
+
+  test('fetches every page and concatenates jobs in page order', async () => {
+    const pages = {
+      1: { jobs: [job(1)], pagination: { totalPages: 3 } },
+      2: { jobs: [job(2)], pagination: { totalPages: 3 } },
+      3: { jobs: [job(3)], pagination: { totalPages: 3 } }
+    };
+    const env = createJobSearchEnvironment([], {
+      fetchImpl: async (url) => jsonResponse(pages[pageOf(url)])
+    });
+
+    await flush(env);
+
+    expect(env.fetchMock.mock.calls.map((call) => pageOf(call[0]))).toEqual([1, 2, 3]);
+    expect(env.jobGrid.children.map((card) => card.querySelector('.job-title').textContent))
+      .toEqual(['Job 1', 'Job 2', 'Job 3']);
+    expect(env.jobsCount.textContent).toBe('3 jobs found');
+  });
+
+  test('skips a later page whose jobs field is not an array', async () => {
+    const pages = {
+      1: { jobs: [job(1)], pagination: { totalPages: 2 } },
+      2: { jobs: null, pagination: { totalPages: 2 } }
+    };
+    const env = createJobSearchEnvironment([], {
+      fetchImpl: async (url) => jsonResponse(pages[pageOf(url)])
+    });
+
+    await flush(env);
+
+    expect(env.fetchMock).toHaveBeenCalledTimes(2);
+    expect(env.jobsCount.textContent).toBe('1 jobs found');
+  });
+
+  test('requests only the first page when pagination is missing', async () => {
+    const env = createJobSearchEnvironment([], {
+      fetchImpl: async () => jsonResponse({ jobs: [job(1), job(2)] })
+    });
+
+    await flush(env);
+
+    expect(env.fetchMock).toHaveBeenCalledTimes(1);
+    expect(env.jobsCount.textContent).toBe('2 jobs found');
+  });
+
+  test('treats a non-array jobs field on the first page as no jobs', async () => {
+    const env = createJobSearchEnvironment([], {
+      fetchImpl: async () => jsonResponse({ jobs: 'oops', pagination: { totalPages: 1 } })
+    });
+
+    await flush(env);
+
+    expect(env.jobGrid.children).toHaveLength(0);
+    expect(env.jobsCount.textContent).toBe('0 jobs found');
+    expect(env.jobsStatus.textContent).toBe('No jobs match current filters.');
+  });
+
+  test('drops jobs without a location', async () => {
+    const env = createJobSearchEnvironment([], {
+      fetchImpl: async () => jsonResponse({ jobs: [job(1), job(2, '   '), job(3, null)] })
+    });
+
+    await flush(env);
+
+    expect(env.jobsCount.textContent).toBe('1 jobs found');
+  });
+
+  test('shows the API error message when the request fails', async () => {
+    const env = createJobSearchEnvironment([], {
+      fetchImpl: async () => jsonResponse({ error: 'Database unavailable' }, false)
+    });
+
+    await flush(env);
+
+    expect(env.jobsStatus.textContent).toBe('Database unavailable');
+    expect(env.jobsStatus.classList.contains('is-error')).toBe(true);
+    expect(env.jobsStatus.classList.contains('is-loading')).toBe(false);
+    expect(env.jobGrid.children).toHaveLength(0);
+    expect(env.jobsCount.textContent).toBe('0 jobs found');
+  });
+
+  test('falls back to a generic message when the error has no message', async () => {
+    const env = createJobSearchEnvironment([], {
+      fetchImpl: async () => { throw new Error(''); }
+    });
+
+    await flush(env);
+
+    expect(env.jobsStatus.textContent).toBe('Failed to load jobs.');
+    expect(env.jobsStatus.classList.contains('is-error')).toBe(true);
+  });
+
+  test('ignores a slow successful response that arrives after a newer request', async () => {
+    const slowFirst = createDeferred();
+    let call = 0;
+    const env = createJobSearchEnvironment([], {
+      fetchImpl: async () => {
+        call += 1;
+        if (call === 1) {
+          return slowFirst.promise;
+        }
+        return jsonResponse({ jobs: [job(2)] });
+      }
+    });
+
+    env.locationFilter.value = 'Vilnius';
+    env.locationFilter.dispatchEvent('input');
+    await env.wait(FILTER_DEBOUNCE_WAIT_MS + 50);
+    await flush(env);
+
+    slowFirst.resolve(jsonResponse({ jobs: [job(1), job(3)] }));
+    await flush(env);
+
+    expect(env.jobsCount.textContent).toBe('1 jobs found');
+    expect(env.jobGrid.children[0].querySelector('.job-title').textContent).toBe('Job 2');
+  });
+
+  test('ignores a slow error that arrives after a newer request', async () => {
+    const slowFirst = createDeferred();
+    let call = 0;
+    const env = createJobSearchEnvironment([], {
+      fetchImpl: async () => {
+        call += 1;
+        if (call === 1) {
+          return slowFirst.promise;
+        }
+        return jsonResponse({ jobs: [job(2)] });
+      }
+    });
+
+    env.locationFilter.value = 'Vilnius';
+    env.locationFilter.dispatchEvent('input');
+    await env.wait(FILTER_DEBOUNCE_WAIT_MS + 50);
+    await flush(env);
+
+    slowFirst.reject(new Error('Network down'));
+    await flush(env);
+
+    expect(env.jobsStatus.classList.contains('is-error')).toBe(false);
+    expect(env.jobsCount.textContent).toBe('1 jobs found');
   });
 });
