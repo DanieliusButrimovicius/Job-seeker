@@ -1,0 +1,16 @@
+{
+  "name": "jobseeker-metrics",
+  "private": true,
+  "description": "ND2: kodo kokybės metrikų matavimas prieš ir po pertvarkymo",
+  "scripts": {
+    "measure": "node measure.js"
+  },
+  "devDependencies": {
+    "@babel/parser": "^7.26.0",
+    "eslint": "^9.17.0",
+    "eslint-plugin-sonarjs": "^3.0.1",
+    "ts-api-utils": "^2.1.0",
+    "typescript": "~5.9.0",
+    "typhonjs-escomplex": "^0.1.0"
+  }
+}
