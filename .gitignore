@@ -1,0 +1,27 @@
+# Node.js
+node_modules/
+npm-debug.log*
+
+# Aplinkos kintamieji (slapti duomenys)
+.env
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Duomenų bazės
+*.db
+*.sqlite
+*.sqlite3
+
+# Testų padengiamumo ataskaitos
+coverage/
+htmlcov/
+.coverage
+
+# OS ir IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
