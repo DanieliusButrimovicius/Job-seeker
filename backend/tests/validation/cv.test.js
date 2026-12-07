@@ -53,6 +53,32 @@ describe('validateCvInput', () => {
       const errors = validateCvInput({ name: 'Jonas', email: 123 });
       expect(errors).toContain('email formatas neteisingas');
     });
+
+    // Kraštiniai atvejai, fiksuojantys dabartinę EMAIL_REGEX elgseną prieš pertvarkymą
+    test.each([
+      'a@b.c',
+      'a.b@c.d',
+      'a@b.c.d',
+      'a@b.c.',
+      'a@b..c',
+      'a@.b.c',
+      '  a@b.c  ',
+    ])('accepts %p', (email) => {
+      expect(validateCvInput({ name: 'Jonas', email })).toHaveLength(0);
+    });
+
+    test.each([
+      'a@b',
+      'a@.bc',
+      'a@bc.',
+      '@b.c',
+      'a@@b.c',
+      'a@b.c@d.e',
+      'a b@c.d',
+      '',
+    ])('rejects %p', (email) => {
+      expect(validateCvInput({ name: 'Jonas', email })).toEqual(['email formatas neteisingas']);
+    });
   });
 
   describe('phone', () => {
@@ -179,6 +205,32 @@ describe('validateCvInput', () => {
       expect(errors).toContain('name yra privalomas');
       expect(errors).toContain('email formatas neteisingas');
       expect(errors).toContain('phone formatas neteisingas (pvz. +370 600 00000)');
+    });
+
+    test('returns errors in field order: name, email, phone, experience, education, skills', () => {
+      const errors = validateCvInput({
+        name: 'x'.repeat(101),
+        email: 'bad',
+        phone: 'abc',
+        experience: 1,
+        education: 'e'.repeat(5001),
+        skills: {},
+      });
+      expect(errors).toEqual([
+        'name negali būti ilgesnis nei 100 simbolių',
+        'email formatas neteisingas',
+        'phone formatas neteisingas (pvz. +370 600 00000)',
+        'experience turi būti tekstas arba masyvas',
+        'education negali viršyti 5000 simbolių',
+        'skills turi būti tekstas arba masyvas',
+      ]);
+    });
+
+    test('accepts null for all optional fields', () => {
+      const errors = validateCvInput({
+        name: 'Jonas', email: null, phone: null, experience: null, education: null, skills: null,
+      });
+      expect(errors).toEqual([]);
     });
   });
 });
