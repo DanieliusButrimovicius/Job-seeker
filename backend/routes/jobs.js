@@ -3,70 +3,89 @@ const db = require('../db/database');
 
 const router = express.Router();
 
-router.get('/', (req, res) => {
-  try {
-    const { jobType, location, salaryMin, salaryMax, page, pageSize } = req.query;
-    const where = [];
-    const params = [];
+const DEFAULT_PAGE = 1;
+const DEFAULT_PAGE_SIZE = 20;
+const MAX_PAGE_SIZE = 100;
 
-    const hasSalaryMin = salaryMin !== undefined && String(salaryMin).trim() !== '';
-    const hasSalaryMax = salaryMax !== undefined && String(salaryMax).trim() !== '';
+function isProvided(value) {
+  return value !== undefined && String(value).trim() !== '';
+}
 
-    const minValue = hasSalaryMin ? Number(salaryMin) : null;
-    const maxValue = hasSalaryMax ? Number(salaryMax) : null;
+function parseOptionalNumber(value) {
+  return isProvided(value) ? Number(value) : null;
+}
 
-    if (hasSalaryMin && !Number.isFinite(minValue)) {
-      return res.status(400).json({ error: 'salaryMin turi būti skaičius' });
-    }
+function parseSalaryRange({ salaryMin, salaryMax }) {
+  const min = parseOptionalNumber(salaryMin);
+  const max = parseOptionalNumber(salaryMax);
 
-    if (hasSalaryMax && !Number.isFinite(maxValue)) {
-      return res.status(400).json({ error: 'salaryMax turi būti skaičius' });
-    }
+  if (min !== null && !Number.isFinite(min)) {
+    return { error: 'salaryMin turi būti skaičius' };
+  }
 
-    if (hasSalaryMin && hasSalaryMax && minValue > maxValue) {
-      return res.status(400).json({ error: 'salaryMin negali būti didesnis už salaryMax' });
-    }
+  if (max !== null && !Number.isFinite(max)) {
+    return { error: 'salaryMax turi būti skaičius' };
+  }
 
-    if (jobType && String(jobType).trim() !== '') {
-      where.push("LOWER(COALESCE(job_type, '')) = LOWER(?)");
-      params.push(String(jobType).trim());
-    }
+  if (min !== null && max !== null && min > max) {
+    return { error: 'salaryMin negali būti didesnis už salaryMax' };
+  }
 
-    if (location && String(location).trim() !== '') {
-      where.push("LOWER(COALESCE(address, '')) LIKE LOWER(?)");
-      params.push(`%${String(location).trim()}%`);
-    }
+  return { min, max };
+}
 
-    if (hasSalaryMin) {
-      where.push('(COALESCE(salary_min, salary_max) IS NOT NULL AND COALESCE(salary_min, salary_max) >= ?)');
-      params.push(minValue);
-    }
+function parsePagination({ page, pageSize }) {
+  const pageNum = isProvided(page) ? Number(page) : DEFAULT_PAGE;
+  const pageSizeNum = isProvided(pageSize) ? Number(pageSize) : DEFAULT_PAGE_SIZE;
 
-    if (hasSalaryMax) {
-      where.push('(COALESCE(salary_max, salary_min) IS NOT NULL AND COALESCE(salary_max, salary_min) <= ?)');
-      params.push(maxValue);
-    }
+  if (!Number.isInteger(pageNum) || pageNum < 1) {
+    return { error: 'page turi būti teigiamas sveikas skaičius' };
+  }
 
-    const whereClause = where.length > 0 ? ` WHERE ${where.join(' AND ')}` : '';
+  if (!Number.isInteger(pageSizeNum) || pageSizeNum < 1 || pageSizeNum > MAX_PAGE_SIZE) {
+    return { error: 'pageSize turi būti sveikas skaičius nuo 1 iki 100' };
+  }
 
-    const pageNum = page !== undefined && String(page).trim() !== '' ? Number(page) : 1;
-    const pageSizeNum = pageSize !== undefined && String(pageSize).trim() !== '' ? Number(pageSize) : 20;
+  return { page: pageNum, pageSize: pageSizeNum, offset: (pageNum - 1) * pageSizeNum };
+}
 
-    if (!Number.isInteger(pageNum) || pageNum < 1) {
-      return res.status(400).json({ error: 'page turi būti teigiamas sveikas skaičius' });
-    }
+function buildJobFilter({ jobType, location }, salary) {
+  const conditions = [];
 
-    if (!Number.isInteger(pageSizeNum) || pageSizeNum < 1 || pageSizeNum > 100) {
-      return res.status(400).json({ error: 'pageSize turi būti sveikas skaičius nuo 1 iki 100' });
-    }
+  if (isProvided(jobType)) {
+    conditions.push({ sql: "LOWER(COALESCE(job_type, '')) = LOWER(?)", param: String(jobType).trim() });
+  }
 
-    const offset = (pageNum - 1) * pageSizeNum;
+  if (isProvided(location)) {
+    conditions.push({ sql: "LOWER(COALESCE(address, '')) LIKE LOWER(?)", param: `%${String(location).trim()}%` });
+  }
 
-    const countRow = db.prepare(`SELECT COUNT(*) as count FROM jobs${whereClause}`).get(...params);
-    const total = countRow.count;
-    const totalPages = Math.ceil(total / pageSizeNum);
+  if (salary.min !== null) {
+    conditions.push({
+      sql: '(COALESCE(salary_min, salary_max) IS NOT NULL AND COALESCE(salary_min, salary_max) >= ?)',
+      param: salary.min,
+    });
+  }
 
-    const rows = db.prepare(`
+  if (salary.max !== null) {
+    conditions.push({
+      sql: '(COALESCE(salary_max, salary_min) IS NOT NULL AND COALESCE(salary_max, salary_min) <= ?)',
+      param: salary.max,
+    });
+  }
+
+  return {
+    whereClause: conditions.length > 0 ? ` WHERE ${conditions.map((c) => c.sql).join(' AND ')}` : '',
+    params: conditions.map((c) => c.param),
+  };
+}
+
+function countJobs(filter) {
+  return db.prepare(`SELECT COUNT(*) as count FROM jobs${filter.whereClause}`).get(...filter.params).count;
+}
+
+function findJobsPage(filter, pagination) {
+  return db.prepare(`
       SELECT
         id,
         title,
@@ -79,38 +98,57 @@ router.get('/', (req, res) => {
         job_type,
         url,
         scraped_at
-      FROM jobs${whereClause}
+      FROM jobs${filter.whereClause}
       ORDER BY datetime(scraped_at) DESC, id DESC
       LIMIT ? OFFSET ?
-    `).all(...params, pageSizeNum, offset);
+    `).all(...filter.params, pagination.pageSize, pagination.offset);
+}
 
-    const jobs = rows.map((row) => ({
-      id: row.id,
-      title: row.title,
-      company: row.company,
-      location: row.address,
-      lat: row.lat,
-      lng: row.lng,
-      salaryMin: row.salary_min,
-      salaryMax: row.salary_max,
-      jobType: row.job_type,
-      url: row.url,
-      scrapedAt: row.scraped_at
-    }));
+function toJob(row) {
+  return {
+    id: row.id,
+    title: row.title,
+    company: row.company,
+    location: row.address,
+    lat: row.lat,
+    lng: row.lng,
+    salaryMin: row.salary_min,
+    salaryMax: row.salary_max,
+    jobType: row.job_type,
+    url: row.url,
+    scrapedAt: row.scraped_at,
+  };
+}
 
-    return res.status(200).json({
-      jobs,
-      pagination: {
-        total,
-        page: pageNum,
-        pageSize: pageSizeNum,
-        totalPages
-      }
-    });
-  } catch (err) {
-    console.error(err);
-    return res.status(500).json({ error: 'Serverio klaida' });
+router.get('/', (req, res) => {
+  const salary = parseSalaryRange(req.query);
+  if (salary.error) {
+    return res.status(400).json({ error: salary.error });
   }
+
+  const pagination = parsePagination(req.query);
+  if (pagination.error) {
+    return res.status(400).json({ error: pagination.error });
+  }
+
+  const filter = buildJobFilter(req.query, salary);
+  const total = countJobs(filter);
+  const rows = findJobsPage(filter, pagination);
+
+  return res.status(200).json({
+    jobs: rows.map(toJob),
+    pagination: {
+      total,
+      page: pagination.page,
+      pageSize: pagination.pageSize,
+      totalPages: Math.ceil(total / pagination.pageSize),
+    },
+  });
+});
+
+router.use((err, req, res, next) => {
+  console.error(err);
+  return res.status(500).json({ error: 'Serverio klaida' });
 });
 
 module.exports = router;
