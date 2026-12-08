@@ -420,63 +420,86 @@
     return data;
   }
 
+  function getPageJobs(pageData) {
+    return Array.isArray(pageData.jobs) ? pageData.jobs : [];
+  }
+
+  function getTotalPages(pageData) {
+    return pageData.pagination && pageData.pagination.totalPages ? pageData.pagination.totalPages : 1;
+  }
+
+  async function fetchAllJobPages(filterState) {
+    var firstPage = await fetchJobsPage(filterState, 1);
+    var jobs = getPageJobs(firstPage);
+    var totalPages = getTotalPages(firstPage);
+
+    for (var page = 2; page <= totalPages; page += 1) {
+      jobs = jobs.concat(getPageJobs(await fetchJobsPage(filterState, page)));
+    }
+
+    return jobs.filter(hasValidLocation);
+  }
+
+  function startJobsRequest() {
+    activeRequestId += 1;
+    setStatus("Loading jobs...", false, true);
+    setMapStatus("Loading map data...", false);
+    return activeRequestId;
+  }
+
+  function isLatestRequest(requestId) {
+    return requestId === activeRequestId;
+  }
+
+  function showJobs(jobs) {
+    renderedJobs = jobs;
+    updateJobTypeFilterOptions(jobs);
+    renderJobs();
+  }
+
+  function showValidationError(message) {
+    renderedJobs = [];
+    renderJobs();
+    setStatus(message, true, false);
+  }
+
+  function showLoadError(error) {
+    renderedJobs = [];
+    jobGrid.innerHTML = "";
+    mapUpdateToken += 1;
+
+    if (markerLayer) {
+      markerLayer.clearLayers();
+    }
+
+    if (jobsCount) {
+      jobsCount.textContent = "0 jobs found";
+    }
+
+    setStatus(error.message || "Failed to load jobs.", true, false);
+    setMapStatus("Map data could not be loaded.", true);
+  }
+
   async function loadJobs() {
     var filterState = getFilterState();
     var validationError = validateFilterState(filterState);
 
     if (validationError) {
-      renderedJobs = [];
-      renderJobs();
-      setStatus(validationError, true, false);
+      showValidationError(validationError);
       return;
     }
 
-    activeRequestId += 1;
-    var requestId = activeRequestId;
-
-    setStatus("Loading jobs...", false, true);
-    setMapStatus("Loading map data...", false);
+    var requestId = startJobsRequest();
 
     try {
-      var firstPage = await fetchJobsPage(filterState, 1);
-      var jobs = Array.isArray(firstPage.jobs) ? firstPage.jobs.slice() : [];
-      var totalPages = firstPage.pagination && firstPage.pagination.totalPages ? firstPage.pagination.totalPages : 1;
-
-      for (var page = 2; page <= totalPages; page += 1) {
-        var pageData = await fetchJobsPage(filterState, page);
-        if (Array.isArray(pageData.jobs)) {
-          jobs = jobs.concat(pageData.jobs);
-        }
+      var jobs = await fetchAllJobPages(filterState);
+      if (isLatestRequest(requestId)) {
+        showJobs(jobs);
       }
-
-      jobs = jobs.filter(hasValidLocation);
-
-      if (requestId !== activeRequestId) {
-        return;
-      }
-
-      renderedJobs = jobs;
-      updateJobTypeFilterOptions(jobs);
-      renderJobs();
     } catch (error) {
-      if (requestId !== activeRequestId) {
-        return;
+      if (isLatestRequest(requestId)) {
+        showLoadError(error);
       }
-
-      renderedJobs = [];
-      jobGrid.innerHTML = "";
-      mapUpdateToken += 1;
-
-      if (markerLayer) {
-        markerLayer.clearLayers();
-      }
-
-      if (jobsCount) {
-        jobsCount.textContent = "0 jobs found";
-      }
-
-      setStatus(error.message || "Failed to load jobs.", true, false);
-      setMapStatus("Map data could not be loaded.", true);
     }
   }
 
